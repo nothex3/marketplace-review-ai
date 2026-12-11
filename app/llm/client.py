@@ -51,31 +51,32 @@ class StubProvider(LLMProvider):
             category, sentiment, urgency = "question", "neutral", "medium"
             reply = (
                 "Здравствуйте! Спасибо за ваш вопрос. "
-                "Мы уточнили информацию по товару и скоро ответим подробнее."
+                "Уточните, пожалуйста, размер или артикул при необходимости — "
+                "мы подскажем по наличию и срокам в ближайшее время."
             )
         elif rating_hint is not None and rating_hint <= 2:
             category, sentiment, urgency = "complaint", "negative", "high"
             reply = (
                 "Здравствуйте! Нам жаль, что покупка не оправдала ожиданий. "
-                "Мы уже разбираем ситуацию и свяжемся с вами для решения."
+                "Мы уже разбираем ситуацию и свяжемся с вами, чтобы предложить решение."
             )
         elif rating_hint is not None and rating_hint >= 4:
             category, sentiment, urgency = "praise", "positive", "low"
             reply = (
                 "Здравствуйте! Спасибо за тёплый отзыв — нам очень приятно. "
-                "Будем рады видеть вас снова!"
+                "Будем рады видеть вас снова в нашем магазине!"
             )
         elif any(w in lower for w in ("доставк", "курьер", "опоздал", "shipping")):
             category, sentiment, urgency = "shipping", "negative", "medium"
             reply = (
                 "Здравствуйте! Извините за задержку доставки. "
-                "Мы передали информацию логистике и вернёмся с обновлением."
+                "Мы передали информацию логистике и вернёмся с обновлением по срокам."
             )
         elif any(w in lower for w in ("брак", "качеств", "сломан", "defect")):
             category, sentiment, urgency = "quality", "negative", "high"
             reply = (
                 "Здравствуйте! Спасибо, что сообщили о проблеме с качеством. "
-                "Пожалуйста, приложите фото — мы поможем с обменом или возвратом."
+                "Приложите, пожалуйста, фото товара — поможем с обменом или возвратом."
             )
         else:
             category, sentiment, urgency = "other", "neutral", "low"

@@ -9,6 +9,7 @@ venv/
 .mypy_cache/
 .ruff_cache/
 data/
+artifacts/
 *.db
 .coverage
 htmlcov/
