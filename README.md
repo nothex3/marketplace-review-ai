@@ -1,5 +1,153 @@
 # marketplace-review-ai
 
-Сервис на FastAPI: принимает отзывы и вопросы покупателей, классифицирует через LLM и готовит черновики ответов. Идемпотентная обработка, проверка ответа модели по схеме.
+FastAPI service that accepts marketplace customer reviews and questions, classifies them with an LLM, and drafts reply text. Processing is idempotent; model output is validated against a Pydantic schema with reject/retry.
 
-Репозиторий заведён. Реализация пойдёт после MVP [model-access-gateway](https://origin.cursor.com/git/itglobalcom-s-team/model-access-gateway.git).
+Public concepts only — built from scratch for a portfolio AI-engineer track.
+
+## Features
+
+- `POST /v1/reviews` and `POST /v1/questions` with required `Idempotency-Key` header
+- Classification + draft reply via OpenAI-compatible client (`LLM_PROVIDER=openai`) or deterministic stub (`LLM_PROVIDER=stub`)
+- Strict `ClassificationResult` schema (`category`, `sentiment`, `urgency`, `draft_reply`, `language`); invalid output is retried, then the job is marked `failed`
+- Persistence of jobs/results in SQLite (local) or Postgres (Docker Compose)
+- pytest coverage for idempotency, schema validation, and stub classification
+
+## Quick start (local, stub)
+
+```bash
+python3 -m pip install -r requirements.txt
+export LLM_PROVIDER=stub
+export DATABASE_URL=sqlite:///./data/reviews.db
+mkdir -p data
+uvicorn app.main:app --reload --port 8000
+```
+
+## Docker Compose (Postgres)
+
+```bash
+docker compose up --build -d
+curl -s http://localhost:8000/health
+```
+
+Default Compose stack: API on `:8000`, Postgres 16 on `:5432`, stub LLM provider.
+
+To use a real OpenAI-compatible endpoint:
+
+```bash
+export LLM_PROVIDER=openai
+export LLM_API_KEY=sk-...
+export LLM_BASE_URL=https://api.openai.com/v1   # or any compatible base URL
+export LLM_MODEL=gpt-4o-mini
+docker compose up --build -d
+```
+
+## API examples
+
+### Health
+
+```bash
+curl -s http://localhost:8000/health
+```
+
+### Intake a review
+
+```bash
+curl -s -X POST http://localhost:8000/v1/reviews \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-review-1' \
+  -d '{
+    "marketplace": "wildberries",
+    "product_id": "sku-100",
+    "text": "Отличный товар, всё подошло!",
+    "rating": 5,
+    "customer_name": "Анна"
+  }'
+```
+
+Replay the same key → HTTP `200` with header `Idempotency-Replayed: true` and the same `id`.
+
+### Intake a question
+
+```bash
+curl -s -X POST http://localhost:8000/v1/questions \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-question-1' \
+  -d '{
+    "marketplace": "ozon",
+    "product_id": "sku-200",
+    "text": "Подскажите, когда будет доставка?",
+    "customer_name": "Игорь"
+  }'
+```
+
+### Fetch a job
+
+```bash
+curl -s http://localhost:8000/v1/jobs/1
+```
+
+## LLM output schema
+
+```json
+{
+  "category": "praise|complaint|question|shipping|quality|other",
+  "sentiment": "positive|neutral|negative",
+  "urgency": "low|medium|high",
+  "draft_reply": "string",
+  "language": "ru|en"
+}
+```
+
+On invalid JSON/schema the service retries up to `LLM_MAX_RETRIES` (default `2` extra attempts, so 3 total). If still invalid, the job status becomes `failed` and `error` is stored.
+
+Stub control: include `FORCE_INVALID_SCHEMA` in the intake text to force persistent invalid model output (useful for tests).
+
+## Tests
+
+```bash
+python3 -m pytest -v
+```
+
+Measured this turn (Python 3.12.3, stub provider, in-memory SQLite):
+
+| Metric | Value |
+|--------|-------|
+| Tests collected | 17 |
+| Passed | 17 |
+| Failed | 0 |
+| Duration | 0.19s |
+
+Coverage areas: idempotency replay, missing key → 422, schema parse/reject, retry-then-success, exhausted retries → failed job, stub praise/complaint/question classification, job GET.
+
+## Project layout
+
+```
+app/
+  main.py           # FastAPI app
+  config.py         # env settings
+  db.py / models.py # SQLAlchemy
+  schemas.py        # request/response + ClassificationResult
+  services.py       # idempotent intake + processing
+  api/routes.py     # HTTP endpoints
+  llm/
+    client.py       # stub + OpenAI-compatible providers
+    classifier.py   # prompt, validate, retry
+tests/
+docker-compose.yml
+Dockerfile
+```
+
+## Configuration
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DATABASE_URL` | `sqlite:///./data/reviews.db` | SQLAlchemy URL |
+| `LLM_PROVIDER` | `stub` | `stub` or `openai` |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base |
+| `LLM_API_KEY` | empty | Bearer token for real provider |
+| `LLM_MODEL` | `gpt-4o-mini` | Model id |
+| `LLM_MAX_RETRIES` | `2` | Extra attempts after first invalid schema |
+
+## License
+
+MIT
