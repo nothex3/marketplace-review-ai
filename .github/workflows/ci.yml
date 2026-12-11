@@ -20,6 +20,7 @@ jobs:
         run: pip install -r requirements.txt
       - name: Run pytest
         env:
+          PYTHONPATH: .
           LLM_PROVIDER: stub
           DATABASE_URL: "sqlite:///:memory:"
         run: pytest -q
