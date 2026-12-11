@@ -11,16 +11,51 @@ Public concepts only — built from scratch for a portfolio AI-engineer track.
 - Strict `ClassificationResult` schema (`category`, `sentiment`, `urgency`, `draft_reply`, `language`); invalid output is retried, then the job is marked `failed`
 - Persistence of jobs/results in SQLite (local) or Postgres (Docker Compose)
 - pytest coverage for idempotency, schema validation, and stub classification
+- GitHub Actions CI on push/PR to `main`
 
 ## Quick start (local, stub)
 
 ```bash
 python3 -m pip install -r requirements.txt
+cp .env.example .env
 export LLM_PROVIDER=stub
 export DATABASE_URL=sqlite:///./data/reviews.db
 mkdir -p data
 uvicorn app.main:app --reload --port 8000
 ```
+
+## LLM providers: stub vs live
+
+Copy [`.env.example`](.env.example) and set variables. Never commit real API keys — use env / Cursor secrets.
+
+| Mode | `LLM_PROVIDER` | Needs key? | Use when |
+|------|----------------|------------|----------|
+| Stub | `stub` | No | Local demos, pytest, offline |
+| OpenAI-compatible | `openai` | Yes (`LLM_API_KEY`) | OpenAI, Groq, vLLM, gateway |
+
+### Direct Groq (OpenAI-compatible)
+
+```bash
+export LLM_PROVIDER=openai
+export LLM_BASE_URL=https://api.groq.com/openai/v1
+export LLM_API_KEY="$GROQ_API_KEY"
+export LLM_MODEL=openai/gpt-oss-20b
+uvicorn app.main:app --reload --port 8000
+```
+
+### Via [model-access-gateway](https://github.com/nothex3/model-access-gateway)
+
+Start the gateway locally, then point this service at its `/v1` base:
+
+```bash
+export LLM_PROVIDER=openai
+export LLM_BASE_URL=http://127.0.0.1:8000/v1
+export LLM_API_KEY=test-key
+export LLM_MODEL=groq-llama
+uvicorn app.main:app --reload --port 8001
+```
+
+Use a different host port (e.g. `8001`) so the gateway can keep `:8000`.
 
 ## Docker Compose (Postgres)
 
@@ -31,13 +66,13 @@ curl -s http://localhost:8000/health
 
 Default Compose stack: API on `:8000`, Postgres 16 on `:5432`, stub LLM provider.
 
-To use a real OpenAI-compatible endpoint:
+Live provider via host env (Groq, OpenAI, or a host-side gateway):
 
 ```bash
 export LLM_PROVIDER=openai
-export LLM_API_KEY=sk-...
-export LLM_BASE_URL=https://api.openai.com/v1   # or any compatible base URL
-export LLM_MODEL=gpt-4o-mini
+export LLM_BASE_URL=https://api.groq.com/openai/v1
+export LLM_API_KEY="$GROQ_API_KEY"
+export LLM_MODEL=openai/gpt-oss-20b
 docker compose up --build -d
 ```
 
@@ -119,6 +154,8 @@ Measured this turn (Python 3.12.3, stub provider, in-memory SQLite):
 
 Coverage areas: idempotency replay, missing key → 422, schema parse/reject, retry-then-success, exhausted retries → failed job, stub praise/complaint/question classification, job GET.
 
+Only publish live provider metrics after a successful measured run. Never invent latency or success rates; never commit API keys.
+
 ## Project layout
 
 ```
@@ -133,8 +170,10 @@ app/
     client.py       # stub + OpenAI-compatible providers
     classifier.py   # prompt, validate, retry
 tests/
+.github/workflows/ci.yml
 docker-compose.yml
 Dockerfile
+.env.example
 ```
 
 ## Configuration
@@ -147,6 +186,7 @@ Dockerfile
 | `LLM_API_KEY` | empty | Bearer token for real provider |
 | `LLM_MODEL` | `gpt-4o-mini` | Model id |
 | `LLM_MAX_RETRIES` | `2` | Extra attempts after first invalid schema |
+| `LLM_TIMEOUT_SECONDS` | `30` | HTTP timeout for live provider |
 
 ## License
 
