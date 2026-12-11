@@ -1,3 +1,5 @@
-# New repo
+# marketplace-review-ai
 
-This repo was created by a Cursor cloud agent.
+Сервис на FastAPI: принимает отзывы и вопросы покупателей, классифицирует через LLM и готовит черновики ответов. Идемпотентная обработка, проверка ответа модели по схеме.
+
+Репозиторий заведён. Реализация пойдёт после MVP [model-access-gateway](https://origin.cursor.com/git/itglobalcom-s-team/model-access-gateway.git).
