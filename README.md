@@ -43,6 +43,14 @@ export LLM_MODEL=openai/gpt-oss-20b
 uvicorn app.main:app --reload --port 8000
 ```
 
+Optional classify+draft smoke (prints latency JSON only — never logs the key):
+
+```bash
+python3 scripts/live_smoke.py
+```
+
+Skips with exit code `2` when `GROQ_API_KEY` / `LLM_API_KEY` is unset.
+
 ### Via [model-access-gateway](https://github.com/nothex3/model-access-gateway)
 
 Start the gateway locally, then point this service at its `/v1` base:
@@ -143,18 +151,34 @@ Stub control: include `FORCE_INVALID_SCHEMA` in the intake text to force persist
 python3 -m pytest -v
 ```
 
-Measured this turn (Python 3.12.3, stub provider, in-memory SQLite):
+### Measured results — stub (offline)
+
+Command: `python3 -m pytest -q` with **stub** provider + in-memory SQLite.
 
 | Metric | Value |
 |--------|-------|
-| Tests collected | 17 |
-| Passed | 17 |
+| Tests collected | 18 |
+| Passed | **18** |
 | Failed | 0 |
-| Duration | 0.19s |
+| Duration | **0.17s** |
+| Python | 3.12.3 |
 
-Coverage areas: idempotency replay, missing key → 422, schema parse/reject, retry-then-success, exhausted retries → failed job, stub praise/complaint/question classification, job GET.
+Coverage areas: idempotency replay, missing key → 422, schema parse/reject, retry-then-success, exhausted retries → failed job, stub praise/complaint/question classification, prompt tone guards, job GET.
 
-Only publish live provider metrics after a successful measured run. Never invent latency or success rates; never commit API keys.
+### Measured results — live (Groq classify+draft smoke)
+
+Command (this environment): `python3 scripts/live_smoke.py` with Groq `openai/gpt-oss-20b` via `https://api.groq.com/openai/v1`. Schema validation + retry path unchanged.
+
+| Metric | Value |
+|--------|-------|
+| Cases | 3 (praise review, quality complaint, delivery question) |
+| Passed | **3** / 3 |
+| Failed | 0 |
+| Latency mean / p50 / max | **524.86 / 501.61 / 622.3 ms** |
+| LLM model | `openai/gpt-oss-20b` |
+| Attempts per case | 1 |
+
+Only publish live metrics after a successful measured run. Never invent latency or success rates; never commit API keys.
 
 ## Project layout
 
@@ -169,6 +193,8 @@ app/
   llm/
     client.py       # stub + OpenAI-compatible providers
     classifier.py   # prompt, validate, retry
+scripts/
+  live_smoke.py     # optional Groq/OpenAI-compatible smoke
 tests/
 .github/workflows/ci.yml
 docker-compose.yml
