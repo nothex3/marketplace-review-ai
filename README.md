@@ -67,14 +67,14 @@ Use a different host port (e.g. `8001`) so the gateway can keep `:8000`.
 
 ## Docker Compose (Postgres)
 
+Default stack (stub LLM): API on `:8000`, Postgres 16 on `:5432`.
+
 ```bash
 docker compose up --build -d
 curl -s http://localhost:8000/health
 ```
 
-Default Compose stack: API on `:8000`, Postgres 16 on `:5432`, stub LLM provider.
-
-Live provider via host env (Groq, OpenAI, or a host-side gateway):
+Live provider via host env (Groq / OpenAI / any OpenAI-compatible base):
 
 ```bash
 export LLM_PROVIDER=openai
@@ -82,6 +82,18 @@ export LLM_BASE_URL=https://api.groq.com/openai/v1
 export LLM_API_KEY="$GROQ_API_KEY"
 export LLM_MODEL=openai/gpt-oss-20b
 docker compose up --build -d
+```
+
+### Compose profile: LLM via gateway
+
+Wire the API to a host-side OpenAI-compatible gateway (for example [model-access-gateway](https://github.com/nothex3/model-access-gateway) on port `8000`). The `gateway` profile publishes this service on host port `8001` so the gateway can keep `:8000`.
+
+```bash
+# Gateway must already be listening on the host (:8000).
+export LLM_API_KEY=test-key
+export LLM_MODEL=groq-llama
+docker compose --profile gateway up --build -d api-gateway db
+curl -s http://localhost:8001/health
 ```
 
 ## API examples
