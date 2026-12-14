@@ -2,7 +2,7 @@
 
 FastAPI service that accepts marketplace customer reviews and questions, classifies them with an LLM, and drafts reply text. Processing is idempotent; model output is validated against a Pydantic schema with reject/retry.
 
-Public concepts only — built from scratch for a portfolio AI-engineer track.
+Portfolio project for marketplace seller support: review/question intake, classification, and reply drafting.
 
 ## Features
 
@@ -26,7 +26,7 @@ uvicorn app.main:app --reload --port 8000
 
 ## LLM providers: stub vs live
 
-Copy [`.env.example`](.env.example) and set variables. Never commit real API keys — use env / Cursor secrets.
+Copy [`.env.example`](.env.example) and set variables. Never commit real API keys — use environment variables or your secret store.
 
 | Mode | `LLM_PROVIDER` | Needs key? | Use when |
 |------|----------------|------------|----------|
@@ -179,7 +179,7 @@ Coverage areas: idempotency replay, missing key → 422, schema parse/reject, re
 
 ### Measured results — live (Groq classify+draft smoke)
 
-Command (this environment): `python3 scripts/live_smoke.py` with Groq `openai/gpt-oss-20b` via `https://api.groq.com/openai/v1`. Schema validation + retry path unchanged.
+Command: `python3 scripts/live_smoke.py` with Groq `openai/gpt-oss-20b` via `https://api.groq.com/openai/v1`. Schema validation + retry path unchanged.
 
 | Metric | Value |
 |--------|-------|
