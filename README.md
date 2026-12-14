@@ -1,5 +1,7 @@
 # marketplace-review-ai
 
+[![CI](https://github.com/nothex3/marketplace-review-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/nothex3/marketplace-review-ai/actions/workflows/ci.yml)
+
 FastAPI service that accepts marketplace customer reviews and questions, classifies them with an LLM, and drafts reply text. Processing is idempotent; model output is validated against a Pydantic schema with reject/retry.
 
 Portfolio project for marketplace seller support: review/question intake, classification, and reply drafting.
