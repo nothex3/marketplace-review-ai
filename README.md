@@ -2,20 +2,57 @@
 
 [![CI](https://github.com/nothex3/marketplace-review-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/nothex3/marketplace-review-ai/actions/workflows/ci.yml)
 
-FastAPI service that accepts marketplace customer reviews and questions, classifies them with an LLM, and drafts reply text. Processing is idempotent; model output is validated against a Pydantic schema with reject/retry.
+HTTP service for marketplace seller support. It accepts customer reviews and questions, classifies each message with an LLM, and stores a draft reply for the operator to review. Intake is idempotent. Model output is validated against a Pydantic schema; invalid responses are retried, then the job is marked failed.
 
-Portfolio project for marketplace seller support: review/question intake, classification, and reply drafting.
+The service does not call Wildberries or Ozon APIs. Callers submit text over HTTP.
 
-## Features
+## Purpose
 
-- `POST /v1/reviews` and `POST /v1/questions` with required `Idempotency-Key` header
-- Classification + draft reply via OpenAI-compatible client (`LLM_PROVIDER=openai`) or deterministic stub (`LLM_PROVIDER=stub`)
-- Strict `ClassificationResult` schema (`category`, `sentiment`, `urgency`, `draft_reply`, `language`); invalid output is retried, then the job is marked `failed`
-- Persistence of jobs/results in SQLite (local) or Postgres (Docker Compose)
-- pytest coverage for idempotency, schema validation, and stub classification
-- GitHub Actions CI on push/PR to `main`
+Seller-support teams receive a stream of reviews and questions. This service turns each message into a structured classification (`category`, `sentiment`, `urgency`, `language`) and a short draft reply. Operators (or a downstream system) read the stored job and decide whether to post the draft.
 
-## Quick start (local, stub)
+Supported marketplace labels: `wildberries`, `ozon`, `other`.
+
+## Architecture
+
+```
+Caller
+  │  POST /v1/reviews | POST /v1/questions
+  │  Header: Idempotency-Key
+  ▼
+FastAPI (app.api.routes)
+  │  lookup job by Idempotency-Key
+  │  persist new job (status=pending)
+  ▼
+services.process_job
+  │  classify_and_draft → LLM provider
+  │  validate ClassificationResult
+  │  retry on invalid JSON/schema
+  ▼
+SQLAlchemy Job row
+  │  status=completed + draft fields
+  │  or status=failed + error
+  ▼
+Caller receives JobResult (same payload on replay)
+```
+
+| Layer | Module | Role |
+|-------|--------|------|
+| HTTP | `app/main.py`, `app/api/routes.py` | FastAPI app, `/health`, intake, job fetch |
+| Intake | `app/services.py` | Idempotent create-or-replay; runs classification in the request |
+| LLM | `app/llm/classifier.py`, `app/llm/client.py` | Prompt, JSON parse, schema retry, stub or OpenAI-compatible HTTP |
+| Persistence | `app/db.py`, `app/models.py` | SQLAlchemy `jobs` table, unique `idempotency_key` |
+| Schema | `app/schemas.py` | Request bodies, `ClassificationResult`, `JobResult` |
+
+Processing is synchronous: `POST` returns after the LLM call (or after retries are exhausted). A replay of the same `Idempotency-Key` returns the existing job without calling the model again. Concurrent inserts of the same key are handled with a unique constraint and a lookup after `IntegrityError`.
+
+LLM backends:
+
+- `LLM_PROVIDER=openai` — any OpenAI-compatible `/chat/completions` endpoint (OpenAI, Groq, vLLM, or a gateway)
+- `LLM_PROVIDER=stub` — deterministic in-process provider used by CI and offline runs; no network and no API key
+
+## Setup
+
+Requires Python 3.12.
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -26,16 +63,14 @@ mkdir -p data
 uvicorn app.main:app --reload --port 8000
 ```
 
-## LLM providers: stub vs live
+Copy [`.env.example`](.env.example) and set variables. Do not commit real API keys; use environment variables or a secret store.
 
-Copy [`.env.example`](.env.example) and set variables. Never commit real API keys — use environment variables or your secret store.
+| Mode | `LLM_PROVIDER` | API key | Typical use |
+|------|----------------|---------|-------------|
+| Stub | `stub` | Not required | CI, pytest, offline |
+| OpenAI-compatible | `openai` | `LLM_API_KEY` | OpenAI, Groq, vLLM, gateway |
 
-| Mode | `LLM_PROVIDER` | Needs key? | Use when |
-|------|----------------|------------|----------|
-| Stub | `stub` | No | Local demos, pytest, offline |
-| OpenAI-compatible | `openai` | Yes (`LLM_API_KEY`) | OpenAI, Groq, vLLM, gateway |
-
-### Direct Groq (OpenAI-compatible)
+### Groq (OpenAI-compatible)
 
 ```bash
 export LLM_PROVIDER=openai
@@ -45,17 +80,17 @@ export LLM_MODEL=openai/gpt-oss-20b
 uvicorn app.main:app --reload --port 8000
 ```
 
-Optional classify+draft smoke (prints latency JSON only — never logs the key):
+Optional live classify+draft check (prints latency JSON only; never logs the key):
 
 ```bash
 python3 scripts/live_smoke.py
 ```
 
-Skips with exit code `2` when `GROQ_API_KEY` / `LLM_API_KEY` is unset.
+Exits `2` when `GROQ_API_KEY` / `LLM_API_KEY` is unset.
 
 ### Via [model-access-gateway](https://github.com/nothex3/model-access-gateway)
 
-Start the gateway locally, then point this service at its `/v1` base:
+Start the gateway, then point this service at its `/v1` base:
 
 ```bash
 export LLM_PROVIDER=openai
@@ -65,40 +100,20 @@ export LLM_MODEL=groq-llama
 uvicorn app.main:app --reload --port 8001
 ```
 
-Use a different host port (e.g. `8001`) so the gateway can keep `:8000`.
+Use host port `8001` so the gateway can keep `:8000`.
 
-## Docker Compose (Postgres)
+## API
 
-Default stack (stub LLM): API on `:8000`, Postgres 16 on `:5432`.
+OpenAPI UI: `http://localhost:8000/docs`.
 
-```bash
-docker compose up --build -d
-curl -s http://localhost:8000/health
-```
+| Method | Path | Notes |
+|--------|------|-------|
+| `GET` | `/health` | `{"status":"ok","provider":"..."}` |
+| `POST` | `/v1/reviews` | Requires `Idempotency-Key`. First success: `201`. Replay: `200` and `Idempotency-Replayed: true` |
+| `POST` | `/v1/questions` | Same idempotency rules as reviews |
+| `GET` | `/v1/jobs/{id}` | Fetch a stored job; `404` if missing |
 
-Live provider via host env (Groq / OpenAI / any OpenAI-compatible base):
-
-```bash
-export LLM_PROVIDER=openai
-export LLM_BASE_URL=https://api.groq.com/openai/v1
-export LLM_API_KEY="$GROQ_API_KEY"
-export LLM_MODEL=openai/gpt-oss-20b
-docker compose up --build -d
-```
-
-### Compose profile: LLM via gateway
-
-Wire the API to a host-side OpenAI-compatible gateway (for example [model-access-gateway](https://github.com/nothex3/model-access-gateway) on port `8000`). The `gateway` profile publishes this service on host port `8001` so the gateway can keep `:8000`.
-
-```bash
-# Gateway must already be listening on the host (:8000).
-export LLM_API_KEY=test-key
-export LLM_MODEL=groq-llama
-docker compose --profile gateway up --build -d api-gateway db
-curl -s http://localhost:8001/health
-```
-
-## API examples
+Missing `Idempotency-Key` → HTTP `422`.
 
 ### Health
 
@@ -111,7 +126,7 @@ curl -s http://localhost:8000/health
 ```bash
 curl -s -X POST http://localhost:8000/v1/reviews \
   -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: demo-review-1' \
+  -H 'Idempotency-Key: review-1001' \
   -d '{
     "marketplace": "wildberries",
     "product_id": "sku-100",
@@ -128,7 +143,7 @@ Replay the same key → HTTP `200` with header `Idempotency-Replayed: true` and 
 ```bash
 curl -s -X POST http://localhost:8000/v1/questions \
   -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: demo-question-1' \
+  -H 'Idempotency-Key: question-2001' \
   -d '{
     "marketplace": "ozon",
     "product_id": "sku-200",
@@ -143,7 +158,7 @@ curl -s -X POST http://localhost:8000/v1/questions \
 curl -s http://localhost:8000/v1/jobs/1
 ```
 
-## LLM output schema
+### LLM output schema
 
 ```json
 {
@@ -155,9 +170,9 @@ curl -s http://localhost:8000/v1/jobs/1
 }
 ```
 
-On invalid JSON/schema the service retries up to `LLM_MAX_RETRIES` (default `2` extra attempts, so 3 total). If still invalid, the job status becomes `failed` and `error` is stored.
+On invalid JSON or schema the service retries up to `LLM_MAX_RETRIES` extra attempts (default `2`, so 3 total). If the output is still invalid, the job status is `failed` and `error` is stored.
 
-Stub control: include `FORCE_INVALID_SCHEMA` in the intake text to force persistent invalid model output (useful for tests).
+With `LLM_PROVIDER=stub`, include `FORCE_INVALID_SCHEMA` in the intake text to force persistent invalid model output. Tests use this path for the retry/fail behaviour.
 
 ## Tests
 
@@ -165,9 +180,11 @@ Stub control: include `FORCE_INVALID_SCHEMA` in the intake text to force persist
 python3 -m pytest -v
 ```
 
+CI runs the same suite on push and pull requests to `main` (Python 3.12, stub provider, in-memory SQLite).
+
 ### Measured results — stub (offline)
 
-Command: `python3 -m pytest -q` with **stub** provider + in-memory SQLite.
+Command: `python3 -m pytest -q` with the stub provider and in-memory SQLite.
 
 | Metric | Value |
 |--------|-------|
@@ -177,11 +194,11 @@ Command: `python3 -m pytest -q` with **stub** provider + in-memory SQLite.
 | Duration | **0.17s** |
 | Python | 3.12.3 |
 
-Coverage areas: idempotency replay, missing key → 422, schema parse/reject, retry-then-success, exhausted retries → failed job, stub praise/complaint/question classification, prompt tone guards, job GET.
+Coverage: idempotency replay, missing key → 422, schema parse/reject, retry-then-success, exhausted retries → failed job, stub praise/complaint/question classification, prompt tone guards, job GET.
 
-### Measured results — live (Groq classify+draft smoke)
+### Measured results — live Groq classify+draft
 
-Command: `python3 scripts/live_smoke.py` with Groq `openai/gpt-oss-20b` via `https://api.groq.com/openai/v1`. Schema validation + retry path unchanged.
+Command: `python3 scripts/live_smoke.py` against Groq `openai/gpt-oss-20b` via `https://api.groq.com/openai/v1`. Schema validation and retry path unchanged.
 
 | Metric | Value |
 |--------|-------|
@@ -192,7 +209,42 @@ Command: `python3 scripts/live_smoke.py` with Groq `openai/gpt-oss-20b` via `htt
 | LLM model | `openai/gpt-oss-20b` |
 | Attempts per case | 1 |
 
-Only publish live metrics after a successful measured run. Never invent latency or success rates; never commit API keys.
+Do not commit API keys. Live latency figures above are from that measured run.
+
+## Deploy
+
+Docker Compose runs the API with Postgres 16.
+
+Default stack (stub LLM): API on `:8000`, Postgres on `:5432`.
+
+```bash
+docker compose up --build -d
+curl -s http://localhost:8000/health
+```
+
+Live provider via host environment (Groq, OpenAI, or any OpenAI-compatible base):
+
+```bash
+export LLM_PROVIDER=openai
+export LLM_BASE_URL=https://api.groq.com/openai/v1
+export LLM_API_KEY="$GROQ_API_KEY"
+export LLM_MODEL=openai/gpt-oss-20b
+docker compose up --build -d
+```
+
+### Compose profile: LLM via gateway
+
+The `gateway` profile points the API at a host-side OpenAI-compatible gateway (for example [model-access-gateway](https://github.com/nothex3/model-access-gateway) on port `8000`) and publishes this service on host port `8001`.
+
+```bash
+# Gateway must already be listening on the host (:8000).
+export LLM_API_KEY=test-key
+export LLM_MODEL=groq-llama
+docker compose --profile gateway up --build -d api-gateway db
+curl -s http://localhost:8001/health
+```
+
+The image is `Dockerfile` (Python 3.12, uvicorn on `0.0.0.0:8000`). SQLite files, when used, live under `./data` (mounted into the container).
 
 ## Project layout
 
@@ -208,7 +260,7 @@ app/
     client.py       # stub + OpenAI-compatible providers
     classifier.py   # prompt, validate, retry
 scripts/
-  live_smoke.py     # optional Groq/OpenAI-compatible smoke
+  live_smoke.py     # optional Groq/OpenAI-compatible live check
 tests/
 .github/workflows/ci.yml
 docker-compose.yml
@@ -223,10 +275,10 @@ Dockerfile
 | `DATABASE_URL` | `sqlite:///./data/reviews.db` | SQLAlchemy URL |
 | `LLM_PROVIDER` | `stub` | `stub` or `openai` |
 | `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base |
-| `LLM_API_KEY` | empty | Bearer token for real provider |
+| `LLM_API_KEY` | empty | Bearer token for the live provider |
 | `LLM_MODEL` | `gpt-4o-mini` | Model id |
-| `LLM_MAX_RETRIES` | `2` | Extra attempts after first invalid schema |
-| `LLM_TIMEOUT_SECONDS` | `30` | HTTP timeout for live provider |
+| `LLM_MAX_RETRIES` | `2` | Extra attempts after the first invalid schema |
+| `LLM_TIMEOUT_SECONDS` | `30` | HTTP timeout for the live provider |
 
 ## License
 
